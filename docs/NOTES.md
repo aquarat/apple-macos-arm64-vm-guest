@@ -1188,6 +1188,18 @@ down. `vm-job.sh` runs the job SSH session in the background with `<&0` and
     dropped when its guest saw a job start, when the runner exits with
     anything but the idle stop (for example a rejected credential at
     `Declare`), or when the labels or URL change.
+- **On demand** (`ON_DEMAND=1`, `forgejo-demand.py`): before each guest the
+  slot asks `GET /api/v1/{scope}/actions/runners/jobs` (Forgejo lists the
+  scope's waiting and running jobs; `null` when there are none) and keeps
+  the waiting ones. Under a lock shared by the slots, each slot's state
+  (idle, or guest, with its job-started file) is in
+  `RUNNER_STATE_DIR/demand-slot-<n>.json`. Guests not yet running a job cover
+  one waiting job each (the runner takes whichever job Forgejo hands it); the
+  remaining jobs go, most constrained first, to the idle slot with the
+  fewest labels that can take them (job `runs_on` ⊆ slot label names, as
+  Forgejo matches). A slot boots only when it is given a job. If the list
+  cannot be fetched no guest boots. `IDLE_TIMEOUT` still ends a guest whose
+  job was cancelled or went elsewhere.
 - **Idle and job limits** (`vm-job.sh` `JOB_START_PATTERN`,
   `IDLE_TIMEOUT`, `STOP_COMMAND`): the slot runs the runner's output
   through `vm-job.sh`, which takes the runner's

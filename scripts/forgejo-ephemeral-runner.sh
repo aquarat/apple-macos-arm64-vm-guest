@@ -29,6 +29,14 @@
 # Either way the runner takes exactly one job, Forgejo (>= 15) deletes it
 # afterwards, and the guest is discarded.
 #
+# On demand (ON_DEMAND=1): a slot boots a guest only when Forgejo has a waiting
+# job that it can take and that no booting or waiting guest already covers
+# (scripts/forgejo-demand.py, asked every DEMAND_POLL seconds, default 15).
+# Without that a slot always keeps a guest up, waiting. Needs a token that can
+# list the scope's jobs: FORGEJO_DEMAND_TOKEN (default FORGEJO_TOKEN; for the
+# admin scope a read:admin token is enough) and FORGEJO_DEMAND_SCOPE (default
+# FORGEJO_SCOPE, else admin); registration-token mode needs both set.
+#
 # Limits: a guest that gets no job within IDLE_TIMEOUT (default 900 s) is
 # replaced by a fresh one. A job runs for at most JOB_TIMEOUT (default
 # 1800 s), counted from when the runner picks it up, unless the job sets
@@ -67,7 +75,8 @@ api="${FORGEJO_URL%/}/api/v1/${FORGEJO_SCOPE:-}/actions/runners"
 export IDLE_TIMEOUT="${IDLE_TIMEOUT:-900}" JOB_TIMEOUT="${JOB_TIMEOUT:-1800}"
 export JOB_MAX_TIMEOUT="${JOB_MAX_TIMEOUT:-10800}"
 job_timeout_grace="${JOB_TIMEOUT_GRACE:-300}"
-for v in IDLE_TIMEOUT JOB_TIMEOUT JOB_MAX_TIMEOUT; do
+export DEMAND_POLL="${DEMAND_POLL:-15}"
+for v in IDLE_TIMEOUT JOB_TIMEOUT JOB_MAX_TIMEOUT DEMAND_POLL; do
     [[ "${!v}" =~ ^[0-9]+$ ]] || { echo "$v must be a number of seconds" >&2; exit 2; }
 done
 [[ "$job_timeout_grace" =~ ^[0-9]+$ ]] || { echo "JOB_TIMEOUT_GRACE must be a number of seconds" >&2; exit 2; }
@@ -78,6 +87,12 @@ export JOB_START_PATTERN='single task poller successfully fetched one task'
 export STOP_COMMAND="pkill -TERM -f 'forgejo-runner one-job'"
 state_dir="${RUNNER_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/vmapple-runner}"
 cache_server="${FORGEJO_CACHE_SERVER:-}"
+on_demand="${ON_DEMAND:-0}"
+if test "$on_demand" = 1; then
+    export FORGEJO_URL FORGEJO_DEMAND_TOKEN="${FORGEJO_DEMAND_TOKEN:-${FORGEJO_TOKEN:-}}"
+    export FORGEJO_DEMAND_SCOPE="${FORGEJO_DEMAND_SCOPE:-${FORGEJO_SCOPE:-admin}}"
+    : "${FORGEJO_DEMAND_TOKEN:?ON_DEMAND=1 needs FORGEJO_DEMAND_TOKEN (or FORGEJO_TOKEN)}"
+fi
 cache_secret="${FORGEJO_CACHE_SECRET:-}"
 if test -n "$cache_server" && test -z "$cache_secret"; then
     echo "FORGEJO_CACHE_SERVER needs FORGEJO_CACHE_SECRET" >&2; exit 2
@@ -141,6 +156,34 @@ register() {
         -d "{\"name\":\"$name\",\"description\":\"vmapple ephemeral macOS guest\",\"ephemeral\":true}" "$api"
 }
 
+# On demand: wait until forgejo-demand.py assigns this slot a waiting job
+# (it then records the slot as having a guest), and log why it boots.
+await_demand() {
+    local n="$1" labels="$2" started="$3" st down=0 msg
+    test "$on_demand" = 1 || return 0
+    while true; do
+        msg="$(python3 "$repo_root/scripts/forgejo-demand.py" --state-dir "$state_dir" \
+            --slot "$n" --labels "$labels" --started "$started" claim)"
+        st=$?
+        case "$st" in
+        0)  echo "[slot $n] $msg; booting a guest" >&2; return 0 ;;
+        1)  test "$down" = 1 && echo "[slot $n] job list reachable again" >&2; down=0 ;;
+        3)  test "$down" = 0 && echo "[slot $n] cannot list Forgejo jobs; no guests until it answers" >&2; down=1 ;;
+        *)  echo "[slot $n] forgejo-demand.py failed ($st); stopping this slot" >&2; demand_stop "$n"; return 1 ;;
+        esac
+        sleep "$DEMAND_POLL"
+    done
+}
+demand_idle() {
+    test "$on_demand" = 1 || return 0
+    python3 "$repo_root/scripts/forgejo-demand.py" --state-dir "$state_dir" --slot "$1" --labels "$2" idle
+}
+# A slot that gives up must not be assigned jobs the other slots could take.
+demand_stop() {
+    test "$on_demand" = 1 || return 0
+    python3 "$repo_root/scripts/forgejo-demand.py" --state-dir "$state_dir" --slot "$1" stop
+}
+
 slot() {
     local n="$1" name reply id uuid token labels="$labels" label_args
     if [[ "$gpu_slots" == *" $n "* ]]; then
@@ -169,6 +212,7 @@ slot() {
     # the runner has fetched a job. Files survive a service restart.
     local cred="$state_dir/forgejo-slot-$n" key="$labels|$runner_url" t r rname st
     umask 077   # this slot's subshell only: the credential files
+    demand_idle "$n" "$labels" || { demand_stop "$n"; return 1; }
     while true; do
         name="vmapple-$(hostname -s)-$n-$(date +%Y%m%d%H%M%S)"
         if test -n "${FORGEJO_REGISTRATION_TOKEN:-}"; then
@@ -181,6 +225,7 @@ slot() {
                 rm -f "$cred.runner"
             fi
             rm -f "$cred.started"
+            await_demand "$n" "$labels" "$cred.started" || return 1
             if test -s "$cred.runner"; then
                 read -r rname _ r < "$cred.runner"
                 t=
@@ -194,6 +239,7 @@ slot() {
                 "read -r t; read -r r; $guest_cfg; $guest_warm; $guest_dnswatch; cd ~ && if test -n \"\$r\"; then printf %s \"\$r\" | base64 --decode > .runner || exit 78; else ~/forgejo-runner/forgejo-runner register --no-interactive --ephemeral --instance $(printf %q "$runner_url") --token \"\$t\" --name $name --labels $(printf %q "$labels") >&2 || exit 77; base64 < .runner | tr -d '\\n'; echo; fi; unset t r; $guest_run $guest_filter" \
                 > "$cred.new"
             st=$?
+            demand_idle "$n" "$labels"
             echo "[slot $n] $rname finished with status $st" >&2
             case "$st" in
             123|125)    # no job taken: the registration stays for the next guest
@@ -201,21 +247,27 @@ slot() {
             77)
                 rm -f "$cred.new" "$cred.pending"
                 echo "[slot $n] registration failed (token, URL, or Forgejo < 15); stopping this slot" >&2
+                demand_stop "$n"
                 return 1 ;;
             *)          # took a job, or the runner refused the credential: register afresh
                 rm -f "$cred.runner" "$cred.new" "$cred.pending" ;;
             esac
             continue
         fi
+        rm -f "$cred.started"
+        await_demand "$n" "$labels" "$cred.started" || return 1
         if ! reply="$(register "$name")"; then
+            demand_idle "$n" "$labels"
             echo "[slot $n] runner registration failed; retrying in 60 s" >&2
             sleep 60; continue
         fi
         read -r id uuid token < <(python3 -c 'import json,sys; r=json.load(sys.stdin); print(r["id"], r["uuid"], r["token"])' <<<"$reply")
         echo "[slot $n] $name (id $id) waiting for a job" >&2
-        printf '%s\n' "$token" "$cache_secret" | "$repo_root/scripts/vm-job.sh" \
+        printf '%s\n' "$token" "$cache_secret" | JOB_STARTED_FILE="$cred.started" "$repo_root/scripts/vm-job.sh" \
             "read -r t; $guest_cfg; $guest_warm; $guest_dnswatch; umask 077; printf %s \"\$t\" > ~/.forgejo-runner-token; cd ~ && $guest_run --url $(printf %q "$runner_url") --uuid $uuid --token-url file://\$HOME/.forgejo-runner-token$label_args $guest_filter"
-        echo "[slot $n] $name finished with status $?" >&2
+        st=$?
+        demand_idle "$n" "$labels"
+        echo "[slot $n] $name finished with status $st" >&2
         # Ephemeral runners are removed by Forgejo after their job; remove a
         # registration left behind by a timeout or a guest that never booted.
         curl -s -o /dev/null -X DELETE -H "Authorization: token $FORGEJO_TOKEN" "$api/$id" || true
@@ -223,6 +275,10 @@ slot() {
 }
 
 mkdir -p "$state_dir" && chmod 700 "$state_dir" || exit 1
+if test "$on_demand" = 1; then
+    python3 "$repo_root/scripts/forgejo-demand.py" --state-dir "$state_dir" reset || exit 1
+    echo "on demand: guests boot only for waiting jobs (polling every ${DEMAND_POLL}s)" >&2
+fi
 # Stopping the orchestrator stops every slot; each vm-job then shuts its guest down.
 trap 'trap - INT TERM; kill -TERM 0 2>/dev/null; wait; exit 130' INT TERM
 for n in $(seq 1 "$slots"); do slot "$n" & done

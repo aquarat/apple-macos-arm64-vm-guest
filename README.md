@@ -212,6 +212,14 @@ For production, run them as services:
   cancelled through the runner, so Forgejo shows it cancelled, with its log.
   In registration-token mode a slot hands an unused registration on to its
   next guest, so idle guests leave no offline runners behind.
+- **On demand.** With `ON_DEMAND=1` in the host profile a slot boots a guest
+  only when Forgejo has a waiting job it can take that no other booting or
+  waiting guest covers (`scripts/forgejo-demand.py`, polled every
+  `DEMAND_POLL` s, default 15), so an idle host runs no guests; a job waits
+  for one boot (about a minute). A plain job goes to a slot without the GPU
+  first. It needs a token that can list the scope's jobs: `FORGEJO_DEMAND_TOKEN`
+  (default `FORGEJO_TOKEN`; `read:admin` for the `admin` scope) and
+  `FORGEJO_DEMAND_SCOPE` (default `FORGEJO_SCOPE`, else `admin`).
 - **Actions cache.** `systemd/vmapple-runner-cache.service` runs a persistent
   `forgejo-runner cache-server` on the host, so `actions/cache` survives the
   throwaway guests ([IMAGES.md](docs/IMAGES.md#runner-cache)).
