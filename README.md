@@ -355,6 +355,19 @@ moving bundles between hosts: [docs/IMAGES.md](docs/IMAGES.md).
 - **Audio** output is discarded (QEMU's `none` backend), and guests have no
   audio input.
 
+## Contributing
+
+Contributions are welcome: bug reports, results from other machines, and pull
+requests. Work done with AI coding assistants or agents is welcome too; most
+of this repository was written that way. Please review and test what you
+submit, say in the pull request what you tested it on, and mention the AI tool
+if you used one.
+
+Asahi Linux does not accept generative-AI material in contributions, because
+of its clean-room reverse-engineering requirements
+([policy](https://asahilinux.org/llm-policy/)). If you contribute to Asahi,
+read that policy before you read the code here.
+
 ## Licence and legal
 
 - This project does not include or redistribute macOS, Apple firmware or
