@@ -1147,6 +1147,12 @@ The full build recipe for the images (restore, account, every layer) is in
   `/Library/Preferences/com.apple.SoftwareUpdate` keys are ignored. That needs
   a configuration profile (MDM) or SIP changes. softwareupdated,
   mobileassetd and asset downloads start every boot.
+- **No in-place macOS update** (tried 2026-12, 26.4 → 26.6.x): `softwareupdate
+  -i` (with `--user`/`--stdinpass`) asks for authorization and never gets it:
+  it waits in `SUOSUAuthenticationManager` while `coreauthd`, which it needs,
+  hangs at start-up in these guests. The way to a newer macOS is a fresh
+  restore image (step 00) and the whole layer chain again; see IMAGES.md,
+  "Second chain". Xcode 27 needs macOS 26.6, which is what forced it.
 - A second NIC on a tap needs a network service in the guest
   (`networksetup -createnetworkservice LAN en1; -setdhcp LAN`) baked into the
   image; with a stable MAC per slot it keeps the same DHCP lease. The default

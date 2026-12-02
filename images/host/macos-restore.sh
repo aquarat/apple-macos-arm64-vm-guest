@@ -3,7 +3,7 @@
 # Step 00: restore a pristine guest bundle with Virtualization.framework.
 # Runs on NATIVE macOS (Apple Silicon), from a checkout of this repository:
 #
-#   images/host/macos-restore.sh tahoe|ventura [WORKDIR]      default WORKDIR: ~/vmwork
+#   images/host/macos-restore.sh tahoe|tahoe-26.6|ventura [WORKDIR]      default WORKDIR: ~/vmwork
 #
 # 1. builds s-u/macosvm at a pinned commit with patches/macosvm-hwmodel-override.patch
 #    (needs the Command Line Tools: xcode-select --install);
@@ -19,7 +19,7 @@
 # docs/IMAGES.md); vm.json holds the VM's identity, so keep it private.
 set -euo pipefail
 
-target="${1:?usage: $0 tahoe|ventura [WORKDIR]}"
+target="${1:?usage: $0 tahoe|tahoe-26.6|ventura [WORKDIR]}"
 work="${2:-$HOME/vmwork}"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
@@ -43,6 +43,16 @@ tahoe)
     DISK_SIZE=160g CPUS=8 RAM=16g GUEST_MAC=52:54:00:76:61:71
     hwmodel="$HWMODEL_V1_B64"
     ;;
+tahoe-26.6)
+    # 26.6.2 is the newest Tahoe Apple publishes as a full restore image
+    # (later 26.x ship only as updates); Xcode 27 needs 26.6 or later.
+    IPSW_NAME=UniversalMac_26.6.2_25G83_Restore.ipsw
+    IPSW_URL=https://updates.cdn-apple.com/2026SummerFCS/fullrestores/140-75212/A2A24B94-1FC1-45A3-93F7-C51B02AF1F4D/UniversalMac_26.6.2_25G83_Restore.ipsw
+    IPSW_SHA1=4833c12d9d8d330d47216edbcaaf8cb4b926c99a
+    BUNDLE=tahoe-26.6.2-25G83-restore
+    DISK_SIZE=160g CPUS=8 RAM=16g GUEST_MAC=52:54:00:76:61:72
+    hwmodel="$HWMODEL_V1_B64"
+    ;;
 ventura)
     IPSW_NAME=UniversalMac_13.6_22G120_Restore.ipsw
     IPSW_URL=https://updates.cdn-apple.com/2023FallFCS/fullrestores/042-55833/C0830847-A2F8-458F-B680-967991820931/UniversalMac_13.6_22G120_Restore.ipsw
@@ -51,7 +61,7 @@ ventura)
     DISK_SIZE=64g CPUS=4 RAM=8g GUEST_MAC=52:54:00:76:61:70
     hwmodel=""          # Ventura's default descriptor is already version 1
     ;;
-*) echo "usage: $0 tahoe|ventura [WORKDIR]" >&2; exit 2 ;;
+*) echo "usage: $0 tahoe|tahoe-26.6|ventura [WORKDIR]" >&2; exit 2 ;;
 esac
 
 die() { echo "error: $*" >&2; exit 1; }

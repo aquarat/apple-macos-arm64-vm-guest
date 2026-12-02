@@ -34,6 +34,19 @@ main() {
 
     brew install --quiet "${FORMULAE[@]}"
 
+    # Keep `openssl` the system LibreSSL. Ruby (for CocoaPods and fastlane)
+    # pulls in a Homebrew OpenSSL (openssl@4 since 2026-12) and brew links it
+    # into /opt/homebrew/bin, ahead of /usr/bin on PATH. A PKCS#12 that OpenSSL
+    # 3+ writes by default (AES-256, PBKDF2, SHA-256 MAC) fails `security
+    # import` with "MAC verification failed", which breaks CI signing helpers
+    # that export a .p12 with `openssl pkcs12 -export`. Ruby uses the opt/
+    # path, which unlinking keeps.
+    for f in $(brew list --formula | grep -E "^openssl(@[0-9]+)?$" || true); do
+        brew unlink --quiet "$f" >/dev/null
+    done
+    test "$(zsh -c "source ~/.zshenv 2>/dev/null; eval \"\$(/opt/homebrew/bin/brew shellenv)\"; command -v openssl")" = /usr/bin/openssl ||
+        { echo "openssl on PATH is not /usr/bin/openssl" >&2; exit 1; }
+
     # System Java wrappers (/usr/bin/java, /usr/libexec/java_home) find the JDK here.
     jdk=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk
     sudo ln -sfn "$jdk" /Library/Java/JavaVirtualMachines/openjdk-21.jdk
@@ -62,6 +75,7 @@ EOF
     carthage version
     pod --version
     fastlane --version 2>/dev/null | grep -m1 -E "^fastlane [0-9]"
+    openssl version
     brew --version | head -1' | tee ~/ci-tools-versions.txt
     brew list --versions "${FORMULAE[@]}" >> ~/ci-tools-versions.txt
     echo "+ CI tools (images/60-ci-tools.sh): $(brew list --versions "${FORMULAE[@]}" | tr '\n' ';')" |

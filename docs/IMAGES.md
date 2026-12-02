@@ -32,6 +32,28 @@ v5 (`launchctl disable` timed) did not help the boot stall; v8 (software
 update settings) had no effect on 26.4. In the reference chain v0 and v1 were
 one bundle (layer 10 ran in the same session as the account creation).
 
+**Second chain (2026-12): `tahoe-26.6.2-25G83-v0` … `-v14`.** The same
+scripts rebuilt from the 26.6.2 restore image (`macos-restore.sh
+tahoe-26.6`) for Xcode 27.2 (27B52), which needs macOS 26.6 or later. v1 was
+a separate bundle here. What changed against the table: CLT 26.6 (offered
+unchanged on 26.6.2), forgejo-runner built with go1.26.11, Xcode 27.2, the
+iOS 27.2 simulator (two runtimes arrive: 24B8117 and the
+`iPhone19-4` build 24B91016s), warmed devices iPhone 17 and iPhone 18 Pro,
+and newer Homebrew formulae (recorded in the image). Layers 10 to 65 took
+about 40 minutes in all on a wired host; `xip --expand` of Xcode 27.2 took
+under 4 minutes on 26.6.2, against ~1.5 h on 26.4. A running macOS guest
+cannot be updated in place (NOTES.md, "Guest images and limits"), so a new
+macOS means a new restore and the whole chain again.
+
+The first pass (v11–v14) failed its first signing job: Ruby now pulls in
+Homebrew's `openssl@4`, linked ahead of `/usr/bin/openssl` on PATH, and the
+`.p12` it writes by default fails `security import` ("MAC verification
+failed during PKCS12 import"). Layer 60 now unlinks Homebrew OpenSSL and
+checks that `openssl` is `/usr/bin/openssl` (LibreSSL), as before; layers
+60–65 were rebaked from v10 as v15 (60), v16 (62), v17 (64) and v18 (65).
+Run `-v17` without the GPU and `-v18` as `GPU_GOLDEN`; v11–v14 are
+superseded.
+
 Which bundle to run: the end of the chain without layer 65 (`-v13` in the
 reference) for runner slots without the GPU (`GFX=none`), and the layer-65
 bundle (`-v14`) for GPU slots (`GPU_GOLDEN`, see the README's "GPU slot").
@@ -140,6 +162,7 @@ rechecked (only relevant with `INJECT=1`, i.e. step 05).
 
 | OS | File | SHA-1 |
 | --- | --- | --- |
+| macOS 26.6.2 (25G83) | `UniversalMac_26.6.2_25G83_Restore.ipsw` from `https://updates.cdn-apple.com/2026SummerFCS/fullrestores/140-75212/A2A24B94-1FC1-45A3-93F7-C51B02AF1F4D/` (`macos-restore.sh tahoe-26.6`; the newest Tahoe published as a full restore image, later 26.x ship only as updates) | `4833c12d9d8d330d47216edbcaaf8cb4b926c99a` |
 | macOS 26.4 (25E246) | `UniversalMac_26.4_25E246_Restore.ipsw` from `https://updates.cdn-apple.com/2026WinterFCS/fullrestores/122-00766/062A6121-2ABE-45D7-BCB1-72B666B6D2C2/` | `177baf85518c6e9cebf83990e11e59259b5c97dd` |
 | macOS 13.6 (22G120) | `UniversalMac_13.6_22G120_Restore.ipsw` (12,893,555,341 bytes) from `https://updates.cdn-apple.com/2023FallFCS/fullrestores/042-55833/C0830847-A2F8-458F-B680-967991820931/` | `a1675f2c8412122a5e796981571b0269a966708e` |
 
@@ -148,6 +171,9 @@ Restores need Apple's personalization server (network on the macOS host).
 **Xcode** (layer 50): `Xcode_26.4.1_Apple_silicon.xip` from
 developer.apple.com/download/all (needs an Apple ID), 2,311,684,752 bytes,
 sha256 `c9d2e3afe83fd55f53bb35ef259741351f3327d1f11a3f4a5fb90d5c238db4a2`.
+Second chain: `Xcode_27.2.xip`, 2,045,843,072 bytes, sha256
+`c28b05526225394fa4017d7f9919c1c898822713edca68872cb4701599f01978`
+(Xcode 27.2, 27B52; needs macOS 26.6 or later in the guest).
 
 ## Step 00: restore on macOS (procedure)
 
@@ -177,6 +203,13 @@ ssh <mac> 'cd ~/vmwork && tar --format pax -cf - tahoe-26.4-25E246-restore' | (c
 cd ~/vm-artifacts/tahoe-26.4-25E246-restore && sha256sum guest/* > MANIFEST.sha256 && chmod a-w guest/*
 ```
 
+macOS `tar` reads the sparse 160 GiB disk in full and sends its holes as
+zeros, so on a slow link compress the stream; zeros cost almost nothing:
+
+```sh
+ssh <mac> 'cd ~/vmwork && tar --format pax -cf - <bundle> | gzip -1' | (cd ~/vm-artifacts && gzip -dc | tar -xSf -)
+```
+
 Pitfalls:
 
 - **Tahoe needs the version-1 hardware model.** With the 26.4 restore image's
@@ -191,6 +224,10 @@ Pitfalls:
   QEMU).
 - The restore needs no GUI login; it runs fine over SSH. FileVault on the
   macOS host is irrelevant.
+- **The macOS host's clock must be right.** A host whose clock had drifted
+  weeks behind (a dual-boot machine that had not run macOS for a while)
+  failed every restore during personalization with "Failed to copy auth
+  install options in DFU mode". `sudo sntp -sS time.apple.com` fixed it.
 - **Do not boot a Tahoe bundle under VZ afterwards.** Every macOS-side boot
   rewrites the AUX payload; if you do, regenerate `aux.img.trimmed` from
   `aux.img` (the `dd` above) before copying.
@@ -318,6 +355,10 @@ kill $srv
 The build clones tag `v13.2.0` (commit `df6b843f…`). With go1.26.8 the binary
 is byte-identical to the reference (`64cbd7b9…2d44`); other Go releases give
 a different hash, which is why the bake passes the hash of your own build.
+(Second chain: go1.26.11, `d441144e…8d2c`. With a version manager such as
+mise and no global Go, run the build under one:
+`mise exec go@1.26.11 -- images/host/build-forgejo-runner-darwin.sh`. Serve
+it on any free port and pass `FORGEJO_RUNNER_URL=http://10.0.2.2:<port>/forgejo-runner-13.2.0-darwin-arm64`.)
 Node `node-v24.21.0-darwin-arm64.tar.xz` is checked against nodejs.org's
 `SHASUMS256.txt` (pin `NODE_SHA256` to avoid trusting the same server twice),
 unpacked into `~/node`, and `export PATH=$HOME/node/bin:$PATH` goes into
@@ -411,7 +452,10 @@ Homebrew with its installer pinned to a commit (`BREW_INSTALL_REV`), then
 the formulae; links the JDK into `/Library/Java/JavaVirtualMachines`; and
 appends to `~/.zshenv` (the only file non-interactive SSH shells, and thus
 the runner, read): `brew shellenv`, `HOMEBREW_NO_AUTO_UPDATE=1`, `JAVA_HOME`
-and a UTF-8 locale (CocoaPods and fastlane need one). Homebrew formulae
+and a UTF-8 locale (CocoaPods and fastlane need one). It unlinks any
+Homebrew OpenSSL so that `openssl` stays the system LibreSSL: macOS
+`security import` rejects a `.p12` written with OpenSSL 3+ defaults, which
+breaks signing helpers. Homebrew formulae
 cannot be pinned to versions, so the layer records what it installed in
 `~/ci-tools-versions.txt` and `/etc/vmapple-image-version`; rebuilding later
 gives newer tool versions. Reference build (2026-10): OpenJDK 21.0.12,
